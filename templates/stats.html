@@ -15,23 +15,15 @@
       <li>Totaal aantal gedeelde geheimen: <strong>{{ total_created }}</strong></li>
       <li>Totaal aantal bekeken geheimen: <strong>{{ total_views }}</strong></li>
       <li>Totaal aantal actieve geheimen: <strong>{{ active_secrets }}</strong></li>
+      <li>Gemiddeld aantal keer bekeken: <strong>{{ average_views }}</strong></li>
     </ul>
 
-    <h2>Meest populaire geheimen</h2>
+    <h2>Aangemaakt per dag (laatste 7 dagen)</h2>
     <ul>
-      {% for secret in popular_secrets %}
-        <li>
-          <a href="{{ secret.link }}">{{ secret.title }}</a> - Bekeken: {{ secret.views }} keer
-        </li>
-      {% endfor %}
-    </ul>
-
-    <h2>Recent gedeelde geheimen</h2>
-    <ul>
-      {% for secret in recent_secrets %}
-        <li>
-          <a href="{{ secret.link }}">{{ secret.title }}</a> - Gedeeld op: {{ secret.created_at }}
-        </li>
+      {% for day, count in created_per_day %}
+        <li>{{ day }} - {{ count }} keer</li>
+      {% else %}
+        <li>Nog geen data beschikbaar.</li>
       {% endfor %}
     </ul>
 

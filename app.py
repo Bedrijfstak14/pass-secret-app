@@ -9,17 +9,32 @@ import sqlite3
 from functools import wraps
 import requests
 import hashlib
+import hmac
 import qrcode
 import io
 import base64
+from sqlalchemy import event, update
+from sqlalchemy.engine import Engine
 
 
 load_dotenv()
 
 app = Flask(__name__)
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///secrets.db'
+# Raw sqlite3 connections (log_event, admin_stats) share this same file, so
+# both must point at one path instead of each hardcoding 'secrets.db'.
+DB_PATH = os.getenv("DATABASE_PATH", "secrets.db")
+app.config['SQLALCHEMY_DATABASE_URI'] = f'sqlite:///{DB_PATH}'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 db.init_app(app)
+
+@event.listens_for(Engine, "connect")
+def _set_sqlite_pragma(dbapi_connection, connection_record):
+    # Gunicorn runs multiple worker processes against the same SQLite file;
+    # WAL mode lets readers and writers proceed concurrently instead of
+    # failing with "database is locked".
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.close()
 
 WEBHOOK_URL = os.getenv("WEBHOOK_URL")
 WEBHOOK_ENABLED = os.getenv("WEBHOOK_ENABLED", "false").lower() == "true"
@@ -29,6 +44,8 @@ BUTTON_COLOR = os.getenv("BUTTON_COLOR", "#007bff")
 
 ADMIN_USER = os.getenv("ADMIN_USERNAME")
 ADMIN_PASS = os.getenv("ADMIN_PASSWORD")
+if not ADMIN_USER or not ADMIN_PASS:
+    print("⚠️ ADMIN_USERNAME/ADMIN_PASSWORD zijn niet ingesteld — /admin/stats is niet bereikbaar.")
 
 @app.context_processor
 def inject_theme_colors():
@@ -38,7 +55,7 @@ def inject_theme_colors():
     }
 
 def log_event(secret_id, event_type):
-    conn = sqlite3.connect('secrets.db')
+    conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     c.execute('''
         CREATE TABLE IF NOT EXISTS events (
@@ -90,7 +107,14 @@ def qr_image(secret_id):
 
 
 def check_auth(username, password):
-    return username == ADMIN_USER and password == ADMIN_PASS
+    if not ADMIN_USER or not ADMIN_PASS:
+        return False
+    # Use constant-time comparison so response timing can't leak how many
+    # leading characters of the credentials were guessed correctly.
+    return (
+        hmac.compare_digest(username, ADMIN_USER)
+        and hmac.compare_digest(password, ADMIN_PASS)
+    )
 
 def authenticate():
     return Response('Toegang geweigerd', 401, {'WWW-Authenticate': 'Basic realm="Beheer"'})
@@ -126,8 +150,17 @@ def generate_qr_code(link: str) -> str:
 @app.route('/', methods=['GET', 'POST'])
 def index():
     if request.method == 'POST':
-        text = request.form['secret']
-        views = int(request.form['views'])
+        text = request.form.get('secret', '').strip()
+        if not text:
+            return render_template('index.html', error='Vul een geheime boodschap in.'), 400
+
+        try:
+            views = int(request.form['views'])
+        except (KeyError, ValueError):
+            return render_template('index.html', error='Ongeldig aantal keer zichtbaar.'), 400
+        if views < 1:
+            return render_template('index.html', error='Het aantal keer zichtbaar moet minstens 1 zijn.'), 400
+
         expire_minutes = request.form.get('expire_minutes')
 
         expire_at = None
@@ -165,7 +198,7 @@ def index():
 
     return render_template('index.html')
 
-@app.route('/<secret_id>')
+@app.route('/<secret_id>', methods=['GET', 'POST'])
 def view(secret_id):
     secret = Secret.query.get_or_404(secret_id)
 
@@ -176,15 +209,38 @@ def view(secret_id):
         send_webhook_event('deleted', secret_id)
         return render_template('view.html', secret=None, expired=True)
 
-    if secret.views_left <= 0:
-        db.session.delete(secret)
-        db.session.commit()
-        log_event(secret_id, 'deleted')
-        send_webhook_event('deleted', secret_id)
+    if request.method == 'GET':
+        # Read-only: don't consume a view yet. Chat apps and messengers
+        # (Slack, Discord, Teams, WhatsApp, ...) fetch links to generate a
+        # preview, which would otherwise burn the recipient's one-time view
+        # before they ever open it. The secret is only revealed once the
+        # visitor explicitly confirms via the button below (a POST).
+        if secret.views_left <= 0:
+            return render_template('view.html', secret=None, expired=True)
+        return render_template('view.html', secret=None, expired=False, pending=True)
+
+    # POST: atomically claim one view: only one concurrent request can win
+    # this UPDATE, since it only matches rows that still have views left.
+    result = db.session.execute(
+        update(Secret)
+        .where(Secret.id == secret_id, Secret.views_left > 0)
+        .values(views_left=Secret.views_left - 1)
+    )
+    db.session.commit()
+
+    if result.rowcount == 0:
+        # Either already exhausted, or another request just claimed the
+        # last view. Make sure it's cleaned up and report it as gone.
+        stale = db.session.get(Secret, secret_id)
+        if stale is not None:
+            db.session.delete(stale)
+            db.session.commit()
+            log_event(secret_id, 'deleted')
+            send_webhook_event('deleted', secret_id)
         return render_template('view.html', secret=None, expired=True)
 
+    db.session.refresh(secret)
     text = decrypt(secret.data, secret.nonce)
-    secret.views_left -= 1
 
     if secret.views_left <= 0:
         db.session.delete(secret)
@@ -227,7 +283,7 @@ def cleanup():
 @app.route('/admin/stats')
 @requires_auth
 def admin_stats():
-    conn = sqlite3.connect('secrets.db')
+    conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
 
     c.execute("""
@@ -272,7 +328,7 @@ def create_app():
         db.create_all()
 
         # Extra: events-tabel aanmaken
-        conn = sqlite3.connect('secrets.db')
+        conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
         c.execute('''
             CREATE TABLE IF NOT EXISTS events (

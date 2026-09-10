@@ -26,6 +26,10 @@
       <li>Deel de link met iemand — daarna verdwijnt het automatisch</li>
     </ul>
 
+    {% if error %}
+      <p class="warning">⚠️ {{ error }}</p>
+    {% endif %}
+
     <form method="POST">
       <div class="form-group">
         <label for="secret">Je geheime boodschap:</label>

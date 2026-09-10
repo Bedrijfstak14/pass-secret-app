@@ -1,6 +1,6 @@
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import Column, Integer, LargeBinary, String
-from datetime import datetime
+from datetime import datetime, timezone
 
 db = SQLAlchemy()
 
