@@ -13,6 +13,16 @@
       <p>Dit geheim is niet meer beschikbaar. Mogelijk is het al bekeken of is het verlopen.</p>
       <p><a href="/">Maak een nieuw geheim aan</a></p>
 
+    {% elif pending %}
+      <h1>🔒 Geheime boodschap klaar</h1>
+      <p>Deze link kan maar een beperkt aantal keer bekeken worden. Klik hieronder om het geheim te tonen.</p>
+      <p class="warning">
+        Let op: zodra je op de knop klikt, telt dit als één keer bekeken.
+      </p>
+      <form method="POST">
+        <button type="submit">Toon geheim</button>
+      </form>
+
     {% else %}
       <h1>Je geheime boodschap</h1>
 
